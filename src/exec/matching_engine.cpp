@@ -1,5 +1,6 @@
 #include "btos/exec/matching_engine.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
@@ -15,17 +16,17 @@ BarExchangeSim::BarExchangeSim(Kernel& kernel, const InstrumentMaster& instrumen
                                std::unique_ptr<ILatencyModel> latency,
                                std::unique_ptr<ISlippageModel> slippage, double participation_cap)
     : kernel_(kernel),
+      instruments_(instruments),
       latency_(std::move(latency)),
       slippage_(std::move(slippage)),
-      participation_cap_(participation_cap) {
-    (void)instruments;
-}
+      participation_cap_(participation_cap) {}
 
 void BarExchangeSim::submit(const Order& order) {
     Order o = order;
     o.submitted = kernel_.now();
     o.state = OrderState::PendingNew;
     orders_[o.id] = o;
+    live_.insert(o.id.value);
     const TimestampNs arrival = kernel_.now() + latency_->next();
     kernel_.schedule(arrival, EventPriority::OrderAck, OrderArrivalEvent{o.id});
 }
@@ -52,6 +53,12 @@ void BarExchangeSim::on_event(const Event& ev) {
         on_arrival(arr->order);
     } else if (const auto* bar = std::get_if<BarEvent>(&ev.payload)) {
         on_bar(*bar, ev.ts);
+    } else if (const auto* fill = std::get_if<FillEvent>(&ev.payload)) {
+        auto& side = fill->side == Side::Buy ? inflight_buy_ : inflight_sell_;
+        double& q = side[fill->instrument.value];
+        q = std::max(0.0, q - fill->quantity);
+    } else if (const auto* ca = std::get_if<CorporateActionEvent>(&ev.payload)) {
+        on_corporate_action(*ca);
     } else if (const auto* sess = std::get_if<SessionEvent>(&ev.payload)) {
         if (sess->kind == SessionEvent::Kind::Halt ||
             sess->kind == SessionEvent::Kind::CircuitBreaker)
@@ -59,6 +66,42 @@ void BarExchangeSim::on_event(const Event& ev) {
         else if (sess->kind == SessionEvent::Kind::Resume ||
                  sess->kind == SessionEvent::Kind::Open)
             halted_[sess->instrument.value] = false;
+    }
+}
+
+double BarExchangeSim::pending_quantity(InstrumentId instrument, Side side) {
+    double total = (side == Side::Buy ? inflight_buy_ : inflight_sell_)[instrument.value];
+    for (auto it = live_.begin(); it != live_.end();) {
+        const Order& o = orders_.at(OrderId{*it});
+        if (o.state == OrderState::Filled || o.state == OrderState::Cancelled ||
+            o.state == OrderState::Rejected) {
+            it = live_.erase(it);
+            continue;
+        }
+        if (o.instrument == instrument && o.side == side) total += o.remaining();
+        ++it;
+    }
+    return total;
+}
+
+void BarExchangeSim::on_corporate_action(const CorporateActionEvent& ca) {
+    if (ca.kind == CorporateActionEvent::Kind::CashDividend) return;
+    if (ca.kind == CorporateActionEvent::Kind::Delisting) delisted_.insert(ca.instrument.value);
+    for (const std::uint64_t raw : live_) {
+        Order& o = orders_.at(OrderId{raw});
+        if (o.instrument != ca.instrument) continue;
+        if (o.state == OrderState::Filled || o.state == OrderState::Cancelled ||
+            o.state == OrderState::Rejected)
+            continue;
+        if (ca.kind == CorporateActionEvent::Kind::Split && ca.ratio > 0) {
+            o.quantity *= ca.ratio;
+            o.filled *= ca.ratio;
+            o.limit_price /= ca.ratio;
+            o.stop_price /= ca.ratio;
+        } else if (ca.kind == CorporateActionEvent::Kind::Delisting) {
+            o.state = OrderState::Cancelled;
+            kernel_.schedule(kernel_.now(), EventPriority::OrderAck, CancelAckEvent{o.id, true});
+        }
     }
 }
 
@@ -72,6 +115,12 @@ void BarExchangeSim::on_arrival(OrderId id) {
     if (o.quantity <= kQtyEps) {
         accepted = false;
         reason = "non-positive quantity";
+    } else if (delisted_.count(o.instrument.value) > 0) {
+        accepted = false;
+        reason = "instrument delisted";
+    } else if (!instruments_.get(o.instrument).active_at(kernel_.now())) {
+        accepted = false;
+        reason = "instrument not listed at this time";
     } else if (halted_[o.instrument.value]) {
         accepted = false;
         reason = "instrument halted";
@@ -115,24 +164,37 @@ void BarExchangeSim::on_bar(const BarEvent& bar, TimestampNs ts) {
 void BarExchangeSim::try_fill_against_bar(Order& o, const BarEvent& bar, TimestampNs ts,
                                           double& volume_left) {
     if (volume_left <= kQtyEps) return;
-    bool triggered = true;
-    if (o.type == OrderType::Stop || o.type == OrderType::StopLimit) {
-        triggered = o.side == Side::Buy ? bar.high >= o.stop_price : bar.low <= o.stop_price;
-        if (!triggered) return;
+    const bool buy = o.side == Side::Buy;
+    const bool is_stop = o.type == OrderType::Stop || o.type == OrderType::StopLimit;
+    const bool market_like = o.type == OrderType::Market || o.type == OrderType::Stop;
+
+    // First price in this bar at which the order is live.
+    double start = bar.open;
+    if (is_stop && !o.triggered) {
+        if (!(buy ? bar.high >= o.stop_price : bar.low <= o.stop_price)) return;
+        o.triggered = true;
+        start = buy ? std::max(bar.open, o.stop_price) : std::min(bar.open, o.stop_price);
     }
+    const bool triggered_intrabar = start != bar.open;
+
     double px = 0;
     bool fillable = false;
-    if (o.type == OrderType::Market || o.type == OrderType::Stop) {
-        px = o.type == OrderType::Stop ? std::max(bar.open, o.stop_price) : bar.open;
-        if (o.side == Side::Sell && o.type == OrderType::Stop)
-            px = std::min(bar.open, o.stop_price);
+    if (market_like) {
+        px = start;
         fillable = true;
     } else {
         const double limit = o.limit_price;
-        if (o.side == Side::Buy && bar.low < limit) {
+        if (triggered_intrabar) {
+            // The path after the trigger is unknown, so only fill if the limit is
+            // already marketable at the trigger price.
+            if (buy ? start <= limit : start >= limit) {
+                px = start;
+                fillable = true;
+            }
+        } else if (buy && bar.low < limit) {
             px = std::min(bar.open, limit);
             fillable = true;
-        } else if (o.side == Side::Sell && bar.high > limit) {
+        } else if (!buy && bar.high > limit) {
             px = std::max(bar.open, limit);
             fillable = true;
         }
@@ -153,16 +215,10 @@ void BarExchangeSim::try_fill_against_bar(Order& o, const BarEvent& bar, Timesta
         return;
     }
     if (qty <= kQtyEps) return;
-    if (o.type == OrderType::Market || o.type == OrderType::Stop) {
+    if (market_like) {
         const double sigma = std::fabs(std::log(bar.high / std::max(1e-12, bar.low)));
         SlippageContext sc{px, qty, o.side, bar.volume, sigma};
         px = slippage_->apply(sc);
-        if (o.type == OrderType::Limit || o.type == OrderType::StopLimit) {
-            if (o.side == Side::Buy)
-                px = std::min(px, o.limit_price);
-            else
-                px = std::max(px, o.limit_price);
-        }
     }
     volume_left -= qty;
     emit_fill(o, qty, px, ts);
@@ -184,7 +240,8 @@ void BarExchangeSim::emit_fill(Order& o, double qty, double px, TimestampNs ts) 
     f.quantity = qty;
     f.price = px;
     f.commission = 0;
-    kernel_.schedule(ts + latency_->next(), EventPriority::Fill, f);
+    (o.side == Side::Buy ? inflight_buy_ : inflight_sell_)[o.instrument.value] += qty;
+    kernel_.schedule(ts, EventPriority::Fill, f);
 }
 
 BookExchangeSim::BookExchangeSim(Kernel& kernel, const InstrumentMaster& instruments,
@@ -296,10 +353,14 @@ void BookExchangeSim::on_tick(const TickEvent& tick, TimestampNs ts) {
             if (overflow > kQtyEps) to_fill.push_back(id);
         }
     }
+    std::sort(to_fill.begin(), to_fill.end(),
+              [](OrderId a, OrderId b) { return a.value < b.value; });
+    double available = tick.size;
     for (OrderId id : to_fill) {
         Order& o = orders_.at(id);
-        const double qty = std::min(o.remaining(), tick.size);
+        const double qty = std::min(o.remaining(), available);
         if (qty <= kQtyEps) continue;
+        available -= qty;
         b.cancel(id);
         queue_.remove(id);
         emit_fill(o, qty, o.limit_price, ts);

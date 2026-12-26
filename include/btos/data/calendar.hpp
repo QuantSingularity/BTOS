@@ -22,6 +22,9 @@ class Calendar {
 
     [[nodiscard]] bool is_open(TimestampNs t) const;
 
+    // True if the UTC day containing t has a session and is not a holiday.
+    [[nodiscard]] bool is_trading_day(TimestampNs t) const;
+
     [[nodiscard]] TimestampNs next_open(TimestampNs t) const;
 
     [[nodiscard]] TimestampNs next_close(TimestampNs t) const;

@@ -76,7 +76,7 @@ def test_market_maker_bounded_inventory():
 
 
 def test_unknown_strategy_raises():
-    with pytest.raises(Exception):
+    with pytest.raises(RuntimeError, match="unknown strategy"):
         btos.run_backtest({"strategy": "does_not_exist", "symbol": "S", "bars": {}})
 
 
@@ -137,3 +137,14 @@ def test_cross_validation_matches_independent_ledger():
     ref_final = cash + shares * c[-1]
     rel = abs(result.final_equity - ref_final) / abs(ref_final)
     assert rel < 1e-6
+
+
+def test_unknown_config_keys_are_rejected():
+    cfg = {
+        "strategy": "ma_crossover",
+        "symbol": "SYN",
+        "bars": {"SYN": btos.synthetic_gbm()},
+        "comission": {"model": "bps", "bps": 500},
+    }
+    with pytest.raises(ValueError, match="comission"):
+        btos.run_backtest(cfg)

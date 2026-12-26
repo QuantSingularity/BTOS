@@ -55,12 +55,12 @@ Running:
 - `run_backtest(config) -> BacktestResult`. Config keys: `strategy`
   (`ma_crossover`, `pairs`, `market_maker`), `symbol` or `symbols`, `bars`
   (symbol to reader), `params`, `commission`, `slippage`, `latency_ms`,
-  `initial_capital`, `risk`, `currency`, `seed`.
+  `initial_capital`, `risk`, `currency`, `seed`. Unknown keys raise `ValueError`.
 
 Results (`BacktestResult`):
 
 - `.equity` (float64), `.equity_ts` (datetime64[ns]), `.fills` (dict of arrays),
-  `.final_equity`, `.event_log_hash`, `.run_id`.
+  `.final_equity`, `.event_log_hash`, `.run_id`, `.dataset_hash`.
 - `.returns()`, `.metrics(periods_per_year, benchmark_returns)`, `.to_frame()`.
 
 ## Interactive app
@@ -85,7 +85,7 @@ cd python && streamlit run app/streamlit_app.py
 
 `python/validation/cross_validate.py` checks the engine's accounting against two
 independent references on identical data: a from-scratch NumPy ledger (matches exactly,
-relative difference 0.0) and vectorbt 1.1.0 (agrees to about 8e-5, the small residual
+relative difference 0.0) and vectorbt 1.1.0 (agrees to about 1.4e-4, the small residual
 being a known convention difference). This is external correctness validation the
 internal C++ tests cannot provide on their own.
 

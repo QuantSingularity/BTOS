@@ -39,6 +39,7 @@ FetchContent_MakeAvailable(nlohmann_json)
 find_package(Threads REQUIRED)
 
 if(BTOS_BUILD_TESTS)
+  set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
   FetchContent_Declare(googletest
     URL https://github.com/google/googletest/archive/refs/tags/v1.14.0.tar.gz
     URL_HASH SHA256=8ad598c73ad796e0d8280b082cebd82a630d73e73cd3c70057938a6501bba5d7
@@ -49,14 +50,19 @@ if(BTOS_BUILD_TESTS)
   FetchContent_Declare(rapidcheck
     GIT_REPOSITORY https://github.com/emil-e/rapidcheck.git
     GIT_TAG ff6af6fc683159deb51c543b065eba14dfcf329b
+    # Points nowhere so that MakeAvailable only downloads; see add_subdirectory below.
+    SOURCE_SUBDIR do-not-configure
   )
   set(RC_ENABLE_TESTS OFF CACHE BOOL "" FORCE)
   set(RC_ENABLE_EXAMPLES OFF CACHE BOOL "" FORCE)
   set(RC_ENABLE_GTEST ON CACHE BOOL "" FORCE)
   FetchContent_MakeAvailable(rapidcheck)
+  # EXCLUDE_FROM_ALL keeps this test-only library out of `cmake --install`.
+  add_subdirectory(${rapidcheck_SOURCE_DIR} ${rapidcheck_BINARY_DIR} EXCLUDE_FROM_ALL)
 endif()
 
 if(BTOS_BUILD_BENCH)
+  set(BENCHMARK_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
   FetchContent_Declare(benchmark
     URL https://github.com/google/benchmark/archive/refs/tags/v1.8.3.tar.gz
     URL_HASH SHA256=6bc180a57d23d4d9515519f92b0c83d61b05b5bab188961f36ac7b06b0d9e9ce

@@ -1,0 +1,362 @@
+name: CI/CD
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  pull_request:
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cicd-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+jobs:
+  lint:
+    name: Lint and static analysis
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: sudo apt-get update && sudo apt-get install -y cppcheck shellcheck
+      - run: pip install ruff==0.17.8
+      - name: Shell scripts
+        run: shellcheck scripts/*.sh
+      - name: Workflow files
+        run: |
+          curl -sSfLo actionlint.tar.gz \
+            https://github.com/rhysd/actionlint/releases/download/v1.7.7/actionlint_1.7.7_linux_amd64.tar.gz
+          echo "023070a287cd8cccd71515fedc843f1985bf96c436b7effaecce67290e7e0757  actionlint.tar.gz" | sha256sum -c -
+          tar xzf actionlint.tar.gz actionlint
+          ./actionlint
+      - name: Python
+        run: ruff check python
+      - name: C++
+        run: >
+          cppcheck --enable=warning,performance,portability --std=c++20 --language=c++
+          --inline-suppr --error-exitcode=1 --suppress=missingIncludeSystem
+          -I include src apps
+      - name: JSON configs
+        run: for f in configs/*.json CMakePresets.json; do python -m json.tool "$f" > /dev/null; done
+
+  build-test:
+    name: Build and test (${{ matrix.compiler }}, ${{ matrix.preset }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [gcc, clang]
+        preset: [release, debug]
+    env:
+      CC: ${{ matrix.compiler }}
+      CXX: ${{ matrix.compiler == 'gcc' && 'g++' || 'clang++' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build libsqlite3-dev
+      - run: cmake --preset ${{ matrix.preset }}
+      - run: cmake --build --preset ${{ matrix.preset }}
+      - run: ctest --test-dir build/${{ matrix.preset }} --output-on-failure --timeout 600
+
+  sanitizers:
+    name: Sanitizers (${{ matrix.preset }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        preset: [asan, tsan]
+    env:
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build libsqlite3-dev
+      # Sanitizers can fail to map shadow memory with the runner's default ASLR setting.
+      - run: sudo sysctl vm.mmap_rnd_bits=28
+      - run: cmake --preset ${{ matrix.preset }}
+      - run: cmake --build --preset ${{ matrix.preset }}
+      - run: ctest --test-dir build/${{ matrix.preset }} --output-on-failure --timeout 900
+
+  coverage:
+    name: Coverage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build libsqlite3-dev
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: pip install gcovr==8.9
+      - run: >
+          cmake -S . -G Ninja -B build/cov -DCMAKE_BUILD_TYPE=Debug -DBTOS_BUILD_BENCH=OFF
+          -DCMAKE_CXX_FLAGS=--coverage -DCMAKE_EXE_LINKER_FLAGS=--coverage
+      - run: cmake --build build/cov
+      - run: ctest --test-dir build/cov --output-on-failure
+      - name: Report (fails below 80% line coverage)
+        run: >
+          gcovr -r . build/cov --filter src/ --filter include/ --exclude-throw-branches
+          --print-summary --html-details coverage.html --xml coverage.xml
+          --fail-under-line 80
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: coverage
+          path: coverage*
+
+  python:
+    name: Python bindings (${{ matrix.python }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build libsqlite3-dev
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: python/requirements.txt
+      - run: pip install -r python/requirements.txt
+      - run: bash scripts/build_python.sh
+      - run: python -m pytest python/tests
+      - run: PYTHONPATH=python python python/examples/quickstart.py
+      - name: Cross-validate against an independent ledger and vectorbt
+        if: matrix.python == '3.12'
+        run: |
+          pip install vectorbt
+          PYTHONPATH=python python python/validation/cross_validate.py
+
+  end-to-end:
+    name: End to end (${{ matrix.compiler }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [gcc, clang]
+    env:
+      CC: ${{ matrix.compiler }}
+      CXX: ${{ matrix.compiler == 'gcc' && 'g++' || 'clang++' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build libsqlite3-dev
+      - run: cmake --preset release -DBTOS_BUILD_TESTS=OFF -DBTOS_BUILD_BENCH=OFF
+      - run: cmake --build --preset release
+      - name: CLI smoke test
+        shell: bash
+        run: |
+          BIN="$GITHUB_WORKSPACE/build/release/apps/btos_cli/btos"
+          ROOT="$GITHUB_WORKSPACE"
+          OUT="$GITHUB_WORKSPACE/fingerprint-${{ matrix.compiler }}.txt"
+          mkdir "$RUNNER_TEMP/smoke"
+          cd "$RUNNER_TEMP/smoke"
+
+          "$BIN" synth --out syn.btosd --bars 2000 --seed 42
+          "$BIN" validate --data syn.btosd
+
+          "$BIN" run --config "$ROOT/configs/run_ma.json" --event-log events.log \
+            --metrics metrics.json --report report.html --db runs.sqlite | tee run.txt
+          "$BIN" run --config "$ROOT/configs/run_ma.json" | tee again.txt
+          diff <(grep -E '^(run_id|events|final equity)' run.txt) \
+               <(grep -E '^(run_id|events|final equity)' again.txt)
+          "$BIN" replay --event-log events.log | tee replay.txt
+          "$BIN" report --db runs.sqlite --limit 1
+          "$BIN" optimize --config "$ROOT/configs/opt_ma.json" | tee opt.txt
+
+          echo '{"data":[{"symbol":"SYN","path":"syn.btosd"}],"strategy":{"name":"ma_crossover"},"typo":1}' > bad.json
+          if "$BIN" run --config bad.json; then
+            echo "a config with an unknown key was accepted" >&2
+            exit 1
+          fi
+
+          {
+            grep -E '^(run_id|events|final equity)' run.txt
+            cat replay.txt metrics.json
+            grep -E '^best' opt.txt
+          } > "$OUT"
+      - name: Demo script
+        run: scripts/demo.sh
+      # Linked files and paths must exist, and the documented configs must run.
+      - name: Documentation matches the code
+        shell: python
+        run: |
+          import json
+          import re
+          import subprocess
+          import sys
+          import tempfile
+          from pathlib import Path
+
+          ROOT = Path.cwd()
+          DOCS = ["README.md", "docs/ARCHITECTURE.md", "python/README.md", "scripts/README.md"]
+          PATH_PREFIXES = ("apps/", "bench/", "cmake/", "configs/", "docs/", "examples/",
+                           "include/", "python/", "scripts/", "src/", "tests/", ".github/")
+          GENERATED = ("build/", "python/btos/_btos")
+
+
+          def missing_references():
+              errors = []
+              for name in DOCS:
+                  doc = ROOT / name
+                  text = doc.read_text()
+                  targets = re.findall(r"\]\(([^)#\s]+)(?:#[^)]*)?\)", text)
+                  for target in targets:
+                      if "://" not in target and not (doc.parent / target).exists():
+                          errors.append(f"{name}: broken link {target}")
+                  for target in re.findall(r"`([A-Za-z0-9_./-]+)`", text):
+                      if target.startswith(PATH_PREFIXES) and not target.startswith(GENERATED):
+                          if not (ROOT / target).exists():
+                              errors.append(f"{name}: missing path {target}")
+              return errors
+
+
+          def documented_configs():
+              """Yield (label, config) for every complete run config in the docs."""
+              for name in DOCS:
+                  text = (ROOT / name).read_text()
+                  blocks = re.findall(r"```json\n(.*?)```", text, re.S)
+                  blocks += re.findall(r"<< 'EOF'\n(\{.*?)\nEOF", text, re.S)
+                  for i, block in enumerate(blocks):
+                      cfg = json.loads(block)
+                      if "data" in cfg and "strategy" in cfg:
+                          yield f"{name} config {i + 1}", cfg
+
+
+          def config_errors(cli):
+              errors = []
+              with tempfile.TemporaryDirectory() as tmp:
+                  subprocess.run([cli, "synth", "--out", "syn.btosd", "--bars", "500", "--seed", "1"],
+                                 cwd=tmp, check=True, capture_output=True)
+                  for label, cfg in documented_configs():
+                      # These name files the reader is expected to supply.
+                      cfg.pop("instruments", None)
+                      cfg.pop("corporate_actions", None)
+                      Path(tmp, "cfg.json").write_text(json.dumps(cfg))
+                      command = "optimize" if "optimize" in cfg else "run"
+                      result = subprocess.run([cli, command, "--config", "cfg.json"],
+                                              cwd=tmp, capture_output=True, text=True)
+                      if result.returncode != 0:
+                          errors.append(f"{label}: {result.stderr.strip()}")
+                      else:
+                          print(f"ok  {label}")
+              return errors
+
+
+          errors = missing_references() + config_errors(str(ROOT / "build/release/apps/btos_cli/btos"))
+          for error in errors:
+              print(f"ERROR {error}")
+          sys.exit(1 if errors else 0)
+      - name: Installed library is usable
+        run: |
+          cmake --install build/release --prefix "$RUNNER_TEMP/btos"
+          cmake -S tests/consumer -B "$RUNNER_TEMP/consumer" -G Ninja -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/btos"
+          cmake --build "$RUNNER_TEMP/consumer"
+          cd "$RUNNER_TEMP/consumer" && ./btos_consumer
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fingerprint-${{ matrix.compiler }}
+          path: fingerprint-${{ matrix.compiler }}.txt
+
+  determinism:
+    name: Determinism across compilers
+    needs: end-to-end
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: fingerprint-*
+          merge-multiple: true
+      - run: diff -u fingerprint-gcc.txt fingerprint-clang.txt
+
+  benchmarks:
+    name: Benchmarks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build libsqlite3-dev
+      - run: cmake --preset release -DBTOS_BUILD_TESTS=OFF
+      - run: cmake --build --preset release
+      # Recorded, not gated: shared runners are too noisy for a fixed threshold.
+      - run: >
+          ./build/release/bench/btos_bench --benchmark_out=benchmarks.json
+          --benchmark_out_format=json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: benchmarks
+          path: benchmarks.json
+
+  codeql:
+    name: CodeQL (${{ matrix.language }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { language: c-cpp, build-mode: manual }
+          - { language: python, build-mode: none }
+          - { language: actions, build-mode: none }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - if: matrix.build-mode == 'manual'
+        run: sudo apt-get update && sudo apt-get install -y ninja-build libsqlite3-dev
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+      - if: matrix.build-mode == 'manual'
+        run: |
+          cmake --preset release -DBTOS_BUILD_TESTS=OFF -DBTOS_BUILD_BENCH=OFF
+          cmake --build --preset release
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+
+  dependency-review:
+    name: Dependency review
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+
+  ci-success:
+    name: CI success
+    # The single check to require in branch protection.
+    if: always()
+    needs:
+      [
+        lint,
+        build-test,
+        sanitizers,
+        coverage,
+        python,
+        end-to-end,
+        determinism,
+        benchmarks,
+        codeql,
+        dependency-review,
+      ]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check job results
+        env:
+          FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+        run: test "$FAILED" = "false"

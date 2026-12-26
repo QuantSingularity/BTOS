@@ -29,6 +29,7 @@ class MaCrossoverStrategy final : public IStrategy {
     double quantity_{100};
     std::deque<double> closes_;
     int position_state_{0};
+    OrderId entry_order_{};
 };
 
 class PairsStrategy final : public IStrategy {

@@ -89,6 +89,11 @@ void serialize_event(const Event& ev, std::vector<std::byte>& out) {
                 put(out, static_cast<std::uint8_t>(p.kind));
                 put(out, p.instrument.value);
                 put(out, p.ratio); put(out, p.amount);
+            } else if constexpr (std::is_same_v<T, BarCloseEvent>) {
+                const BarEvent& b = p.bar;
+                put(out, b.instrument.value);
+                put(out, b.open); put(out, b.high); put(out, b.low); put(out, b.close);
+                put(out, b.volume); put(out, b.period.ns);
             }
         },
         ev.payload);
@@ -170,13 +175,23 @@ std::optional<Event> deserialize_event(const std::vector<std::byte>& buf, std::s
             p.ratio = get<double>(buf, off); p.amount = get<double>(buf, off);
             ev.payload = p; break;
         }
+        case 10: {
+            BarCloseEvent p;
+            p.bar.instrument.value = get<std::uint32_t>(buf, off);
+            p.bar.open = get<double>(buf, off); p.bar.high = get<double>(buf, off);
+            p.bar.low = get<double>(buf, off); p.bar.close = get<double>(buf, off);
+            p.bar.volume = get<double>(buf, off); p.bar.period.ns = get<std::int64_t>(buf, off);
+            ev.payload = p; break;
+        }
         default:
             throw std::runtime_error("event log: unknown payload tag");
     }
     return ev;
 }
 
-EventLogWriter::EventLogWriter(const std::string& path) : out_(path, std::ios::binary | std::ios::trunc) {
+EventLogWriter::EventLogWriter(const std::string& path) {
+    if (path.empty()) return;
+    out_.open(path, std::ios::binary | std::ios::trunc);
     if (!out_) throw std::runtime_error("event log: cannot open for writing: " + path);
 }
 
@@ -186,8 +201,9 @@ void EventLogWriter::on_event(const Event& ev) {
     scratch_.clear();
     serialize_event(ev, scratch_);
     hash_.update(scratch_.data(), scratch_.size());
-    out_.write(reinterpret_cast<const char*>(scratch_.data()),
-               static_cast<std::streamsize>(scratch_.size()));
+    if (out_.is_open())
+        out_.write(reinterpret_cast<const char*>(scratch_.data()),
+                   static_cast<std::streamsize>(scratch_.size()));
     ++count_;
 }
 

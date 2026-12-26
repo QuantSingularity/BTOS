@@ -1,29 +1,143 @@
+<div align="center">
+
 # BTOS: Backtesting Operating System
 
-A modular, event-driven C++20 platform for researching systematic trading strategies:
-deterministic event kernel, point-in-time data layer, exchange simulation with latency
-and impact, multi-currency portfolio accounting, risk engine, parameter optimizers,
-walk-forward and purged K-fold validation, deflated Sharpe ratio, experiment tracking,
-and HTML analytics reports.
+**A deterministic, event-driven C++20 platform for researching systematic trading strategies**
 
-## Requirements
+[![CI/CD](https://github.com/QuantSingularity/BTOS/actions/workflows/cicd.yml/badge.svg)](https://github.com/QuantSingularity/BTOS/actions/workflows/cicd.yml)
+![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C?logo=cplusplus&logoColor=white)
+![Python](https://img.shields.io/badge/Python-3.10%E2%80%933.13-3776AB?logo=python&logoColor=white)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-- CMake 3.25+ and Ninja
-- GCC 13+ or Clang 18+ (any C++20 compiler); the suite builds warnings-as-errors
-  clean under both
-- Network access for FetchContent on first configure (nlohmann/json, GoogleTest,
-  rapidcheck, Google Benchmark, all pinned)
+</div>
 
-## Build
+## Contents
+
+- [Features](#features)
+- [Architecture](#architecture)
+- [Getting started](#getting-started)
+- [CLI](#command-line-interface)
+- [Configuration](#configuration)
+- [Strategies](#strategies)
+- [Simulation model](#simulation-model)
+- [Python](#python-bindings)
+- [Testing and CI/CD](#testing-and-cicd)
+- [Layout](#project-layout)
+
+## Features
+
+| Area           | What you get                                                                 |
+| -------------- | ---------------------------------------------------------------------------- |
+| **Core**       | Deterministic event kernel, binary event log with replay, seeded RNG streams |
+| **Data**       | CSV and `.btosd` bars, trading calendar, corporate actions, validation       |
+| **Synthetic**  | GBM and Heston bar generators, Poisson trade generator                       |
+| **Execution**  | Market, limit, stop and stop-limit orders with latency, slippage and impact  |
+| **Portfolio**  | Multi-currency cash, FIFO tax lots, commissions, borrow and financing costs  |
+| **Risk**       | Pre-trade limits, drawdown kill switch, VaR, expected shortfall, sizing      |
+| **Research**   | Grid, random, Bayesian and CMA-ES optimizers, deflated Sharpe ratio          |
+| **Analytics**  | Performance metrics, HTML report, SQLite or JSONL experiment tracking        |
+| **Interfaces** | Command line, C++ library, Python package, Streamlit app, C plugin ABI       |
+
+## Architecture
+
+```mermaid
+flowchart TB
+    subgraph UI["Interfaces"]
+        CLI["btos CLI"]
+        PY["Python bindings"]
+        APP["Streamlit app"]
+    end
+
+    subgraph RESEARCH["Research"]
+        OPT["Optimizers<br/>grid, random, Bayes, CMA-ES"]
+        STORE[("Experiment store<br/>SQLite or JSONL")]
+    end
+
+    ENGINE["btos::Engine facade"]
+
+    subgraph SIM["Simulation core"]
+        DATA["Data layer<br/>bars, calendar, corporate actions"]
+        KERNEL["Event kernel<br/>time, priority, sequence"]
+        STRAT["Strategy"]
+        RISK["Pre-trade risk"]
+        EXCH["Exchange simulator<br/>latency and slippage"]
+        PORT["Portfolio<br/>cash, lots, financing"]
+    end
+
+    subgraph OUT["Outputs"]
+        LOG[("Event log")]
+        METRICS["Metrics and HTML report"]
+    end
+
+    APP --> PY
+    PY --> ENGINE
+    CLI --> ENGINE
+    CLI --> OPT
+    OPT -->|"one engine per candidate"| ENGINE
+    CLI --> STORE
+
+    ENGINE --> DATA
+    DATA -->|"bars and actions"| KERNEL
+    KERNEL -->|"market data"| EXCH
+    KERNEL -->|"decision events"| STRAT
+    STRAT -->|"orders"| RISK
+    RISK -->|"accepted"| EXCH
+    EXCH -->|"fills"| KERNEL
+    KERNEL -->|"fills and actions"| PORT
+    PORT -.->|"positions"| STRAT
+    PORT -.->|"exposure"| RISK
+    KERNEL --> LOG
+    PORT -->|"equity curve"| METRICS
+```
+
+### Event order
+
+Events are processed by timestamp, then priority, then sequence number, so a strategy
+always decides with a portfolio that already includes that bar's executions.
+
+| Priority | Event            | What happens                              |
+| :------: | ---------------- | ----------------------------------------- |
+|    0     | Session          | Halts and resumes                         |
+|    1     | Corporate action | Splits, dividends and delistings          |
+|    2     | Market data      | Bars become visible, resting orders fill  |
+|    3     | Order ack        | Order arrivals, acknowledgements, cancels |
+|    4     | Fill             | Portfolio updates, then `on_fill`         |
+|    5     | Decision         | `on_bar` runs, then equity is recorded    |
+|    6     | Timer            | Strategy timers                           |
+
+More detail is in [ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## Getting started
+
+### Requirements
+
+| Tool           | Version or package                    | Needed for          |
+| -------------- | ------------------------------------- | ------------------- |
+| C++ compiler   | GCC 13+ or Clang 18+                  | Everything          |
+| CMake          | 3.25+                                 | Everything          |
+| Ninja          | Any recent version                    | Build presets       |
+| SQLite 3       | `libsqlite3-dev` on Debian and Ubuntu | Experiment store    |
+| Network access | First configure only                  | Pinned dependencies |
+| Python         | 3.10 to 3.13                          | Bindings (optional) |
+
+### Build
 
 ```
+git clone https://github.com/QuantSingularity/BTOS.git
+cd BTOS
 cmake --preset release
 cmake --build --preset release
 ```
 
-Other presets: `debug`, `relwithdebinfo`, `asan` (address + undefined), `tsan`.
+| Preset           | Purpose                                         |
+| ---------------- | ----------------------------------------------- |
+| `release`        | Optimized build                                 |
+| `debug`          | Debug build with accounting checks              |
+| `relwithdebinfo` | Optimized build with debug symbols              |
+| `asan`           | AddressSanitizer and UndefinedBehaviorSanitizer |
+| `tsan`           | ThreadSanitizer                                 |
 
-## Quickstart on synthetic data (under one minute)
+### Quickstart on synthetic data
 
 ```
 cd build/release
@@ -49,14 +163,10 @@ $B replay --event-log events.log
 $B report --db experiments.jsonl
 ```
 
-Open `report.html` for the equity curve, drawdowns, monthly returns, and trade
-statistics. Running the same config twice produces a byte-identical event log hash.
+Open `report.html` for the equity curve, drawdowns, monthly returns and trade
+statistics. Running the same config twice produces the same event log hash.
 
-The `--db` flag accepts either a SQLite file (default for any extension other than
-`.jsonl`, for example `experiments.sqlite`) or a `.jsonl` file for a lightweight,
-greppable append-only log. Both implement the same query surface.
-
-## Optimization
+### Optimize parameters
 
 ```
 cat > opt.json << 'EOF'
@@ -72,111 +182,162 @@ EOF
 $B optimize --config opt.json --db experiments.jsonl
 ```
 
-Methods: `grid`, `random`, `bayes` (GP with expected improvement), `cmaes`. The
-optimizer prints the deflated Sharpe ratio of the best candidate given the number of
-trials, penalizing selection bias.
+| Method   | Search style                                       |
+| -------- | -------------------------------------------------- |
+| `grid`   | Every combination; warns if the budget cuts it off |
+| `random` | Uniform random sampling                            |
+| `bayes`  | Gaussian process with expected improvement         |
+| `cmaes`  | Covariance matrix adaptation evolution strategy    |
 
-## Ingesting real data
+Available metrics are `sharpe`, `total_return` and `cagr`. The optimizer also prints the
+deflated Sharpe ratio of the best candidate, which penalizes selection bias.
 
-CSV bars with header `ts,open,high,low,close,volume` (ISO-8601 UTC timestamps):
+## Command line interface
+
+| Command    | Purpose                        | Main flags                                                       |
+| ---------- | ------------------------------ | ---------------------------------------------------------------- |
+| `synth`    | Generate synthetic bars        | `--out` `--model gbm\|heston` `--bars` `--seed` `--mu` `--sigma` |
+| `ingest`   | Convert CSV bars to `.btosd`   | `--csv` `--out` `--period-sec`                                   |
+| `validate` | Check a data file for problems | `--data` `--period-sec`                                          |
+| `run`      | Run one backtest               | `--config` `--report` `--metrics` `--db` `--event-log`           |
+| `optimize` | Search strategy parameters     | `--config` `--db`                                                |
+| `report`   | Query past experiments         | `--db` `--run-id` `--limit`                                      |
+| `replay`   | Replay a recorded event log    | `--event-log`                                                    |
+
+CSV input uses the header `ts,open,high,low,close,volume` with ISO-8601 UTC timestamps.
+`--db` writes JSONL for a `.jsonl` file and SQLite for any other extension.
+
+## Configuration
+
+Runs are described in JSON. Unknown keys are rejected, so a mistyped key cannot silently
+change a result.
+
+| Section             | Keys                                                                                                     | Notes                                  |
+| ------------------- | -------------------------------------------------------------------------------------------------------- | -------------------------------------- |
+| `seed`              | integer                                                                                                  | Seeds the run                          |
+| `data`              | `symbol`, `path`, `period_sec`                                                                           | One entry per instrument               |
+| `strategy`          | `name`, `symbol`, `symbol_y`, `symbol_x`, `params`                                                       | See [Strategies](#strategies)          |
+| `execution`         | `latency_ms`, `slippage_bps` or `impact_k`, `commission_bps` or `commission_per_share`                   | Default: 1 ms latency, no costs        |
+| `risk`              | `max_position_qty`, `max_position_value`, `max_concentration`, `max_gross_leverage`, `max_drawdown_kill` | 0 disables a limit                     |
+| `portfolio`         | `initial_capital`, `base_currency`, `borrow_rate_annual`, `financing_rate_annual`                        | Default capital: 1,000,000 USD         |
+| `analytics`         | `periods_per_year`                                                                                       | Default 252                            |
+| `instruments`       | CSV path                                                                                                 | Optional instrument master             |
+| `corporate_actions` | CSV path                                                                                                 | Optional splits, dividends, delistings |
+| `optimize`          | `method`, `metric`, `budget`, `space`                                                                    | Used by `btos optimize`                |
+
+Ready-made examples are in `configs/run_ma.json` and `configs/opt_ma.json`.
+
+## Strategies
+
+| Name                 | Idea                                         | Parameters (defaults)                                            |
+| -------------------- | -------------------------------------------- | ---------------------------------------------------------------- |
+| `ma_crossover`       | Long when the fast average is above the slow | `fast` (10), `slow` (30), `quantity` (100)                       |
+| `pairs_stat_arb`     | Trade the z-score of a two-asset spread      | `window` (60), `entry_z` (2.0), `exit_z` (0.5), `quantity` (100) |
+| `naive_market_maker` | Quote both sides around the last price       | `spread_bps` (10), `quote_size` (100), `max_inventory` (500)     |
+
+To write your own, implement `IStrategy` and pass it to `btos::Engine`.
+`VectorizedSignalStrategy` turns a function of past closes into target positions.
+
+## Simulation model
+
+| Topic             | Behaviour                                                                       |
+| ----------------- | ------------------------------------------------------------------------------- |
+| Market orders     | Fill at the next bar's open, plus slippage                                      |
+| Limit orders      | Fill only when the bar trades through the limit                                 |
+| Stop-limit orders | On the trigger bar, fill only if the limit is marketable at the stop price      |
+| Volume            | Each instrument's fills are capped at 10% of bar volume                         |
+| Risk checks       | Include orders in flight; orders that only shrink a position are always allowed |
+| Splits            | Positions and working orders are rescaled                                       |
+| Delistings        | Orders are cancelled and the position is settled                                |
+| Calendar          | Bars outside the calendar are ignored                                           |
+
+## Python bindings
+
+The pybind11 layer drives the same C++ engine, so Python is never on the hot path.
 
 ```
-$B ingest --csv bars.csv --out bars.btosd --period-sec 86400
+pip install -r python/requirements.txt
+scripts/build_python.sh
+cd python
 ```
 
-## Tests and benchmarks
+```python
+import btos
+
+result = btos.run_backtest({
+    "strategy": "ma_crossover",
+    "symbol": "SYN",
+    "bars": {"SYN": btos.synthetic_gbm(n=2000, seed=42)},
+    "params": {"fast": 5, "slow": 20, "quantity": 100},
+    "seed": 42,
+})
+print(result.final_equity, result.metrics()["sharpe"])
+```
+
+| API                                      | Purpose                      |
+| ---------------------------------------- | ---------------------------- |
+| `run_backtest(config)`                   | Run and return the results   |
+| `synthetic_gbm()`, `synthetic_heston()`  | Seeded synthetic bars        |
+| `load_bars(path)`                        | Read a `.btosd` or CSV file  |
+| `result.equity`, `result.fills`          | Equity curve and executions  |
+| `result.metrics()`, `result.returns()`   | Performance statistics       |
+| `result.to_frame()`                      | Equity as a pandas DataFrame |
+| `result.run_id`, `result.event_log_hash` | Reproducibility identifiers  |
+
+`scripts/run_app.sh` opens the Streamlit app. See [python/README.md](python/README.md)
+for the full API.
+
+## Library use
+
+After `cmake --install build/release --prefix <dir>`, link against the installed package:
+
+```cmake
+find_package(btos REQUIRED)
+target_link_libraries(my_app PRIVATE btos::lib)
+```
+
+## Testing and CI/CD
 
 ```
 ctest --test-dir build/release
 ./build/release/bench/btos_bench
 ```
 
-On the reference environment (Ubuntu 24, single core) the suite is 91 of 91 passing
-under the release preset with both GCC 13.3 and Clang 18, and again under `asan` with
-the per-fill accounting-identity check enabled; the concurrency tests also pass under
-`tsan`. Coverage includes a regression suite over a checked-in messy-data fixture and
-an end-to-end test that dlopens a real out-of-tree plugin `.so` (see
-`examples/plugins`). Measured throughput: kernel dispatch 6.71M events/sec,
-interleaved schedule-and-dispatch 57.3M events/sec, order book matching 11.49M
-orders/sec and 8.76M fills/sec.
+The suite covers unit, property, integration and regression tests, a messy-data fixture
+and a real plugin loaded with `dlopen`. The pipeline in `.github/workflows/cicd.yml`
+runs on pushes, pull requests and a weekly schedule.
 
-## Python bindings
+| Job               | What it checks                                          |
+| ----------------- | ------------------------------------------------------- |
+| Lint              | shellcheck, actionlint, ruff, cppcheck, JSON files      |
+| Build and test    | GCC and Clang, release and debug                        |
+| Sanitizers        | ASan with UBSan, and TSan                               |
+| Coverage          | At least 80% of lines                                   |
+| Python            | 3.10 to 3.13, plus cross-validation on 3.12             |
+| End to end        | CLI, demo script, documented configs, installed library |
+| Determinism       | GCC and Clang produce identical results                 |
+| Benchmarks        | Recorded as an artifact                                 |
+| CodeQL            | C++, Python and workflow analysis                       |
+| Dependency review | Pull requests only                                      |
+| CI success        | Single check to require in branch protection            |
 
-The engine can be driven from Python through a pybind11 module. The full simulation
-runs in C++ at whole-run granularity, so determinism is preserved: a given (data,
-params, seed) triple always produces the same run_id and event log hash. The boundary
-is deliberately at run granularity, not per-bar, which keeps the hot path in C++ and
-avoids putting non-deterministic Python on the simulation path.
+To release, set the version in `CMakeLists.txt` and push a matching `vX.Y.Z` tag.
 
-```
-cmake -S . -B build/py -G Ninja -DBTOS_BUILD_PYTHON=ON
-cmake --build build/py
-cd build/py/python
-```
+## Project layout
 
-```python
-import btos, numpy as np, pandas as pd
+| Path             | Contents                                       |
+| ---------------- | ---------------------------------------------- |
+| `include/btos/`  | Public headers                                 |
+| `src/`           | Library implementation                         |
+| `apps/btos_cli/` | Command line interface                         |
+| `python/`        | Bindings, Python package, Streamlit app, tests |
+| `examples/`      | Out-of-tree plugins built against the C ABI    |
+| `configs/`       | Example run and optimization configs           |
+| `scripts/`       | Build, test, demo and app-launch helpers       |
+| `tests/`         | C++ tests and the install consumer project     |
+| `bench/`         | Google Benchmark suite                         |
+| `docs/`          | Architecture notes                             |
 
-btos.write_synthetic(out="syn.btosd", model="gbm", seed=7, bars=2000)
-r = btos.run_backtest(
-    data_paths={"SYN": "syn.btosd"},
-    strategy="ma_crossover", symbols={"symbol": "SYN"},
-    params={"fast": 5, "slow": 20, "quantity": 100}, seed=7,
-)
-equity = pd.Series(
-    r.equity_values,
-    index=pd.to_datetime(np.array(r.equity_times_ns, dtype="int64"), unit="ns"),
-)
-print(r.run_id, r.final_equity, len(r.fills))
-```
+## License
 
-Simulation stays in C++; data wrangling, metrics, and plotting happen in Python.
-`python/example_research.py` runs a parameter sweep this way, and
-`python/test_bindings.py` checks import, determinism, seed sensitivity, and pandas
-conversion.
-
-## Python bindings
-
-BTOS ships an optional pybind11 layer so you can drive the C++ engine from Python and
-do research, plotting, and analysis in the Python ecosystem while the simulation stays
-in the fast, deterministic C++ core:
-
-```
-cmake -S . -G Ninja -B build/py -DCMAKE_BUILD_TYPE=Release -DBTOS_BUILD_PYTHON=ON
-cmake --build build/py
-```
-
-```python
-import btos
-bars = btos.synthetic_gbm(n=2000, seed=42)
-r = btos.run_backtest({"strategy": "ma_crossover", "symbol": "SYN",
-                       "bars": {"SYN": bars}, "params": {"fast": 5, "slow": 20,
-                       "quantity": 100}, "seed": 42})
-print(r.final_equity, r.metrics()["sharpe"])
-```
-
-The language boundary is at run granularity, not per bar, so the determinism guarantee
-holds across it: the same config yields the same event log hash from Python or C++.
-See `python/README.md` for the full API. A Streamlit app (`scripts/run_app.sh`) gives a
-browser view over the same API, and the `scripts/` directory holds convenience wrappers
-for building, testing, the CLI demo, and launching the app.
-
-## Library use
-
-`find_package(btos)` after `cmake --install`, then link `btos::lib` and drive the
-`btos::Engine` facade directly. See ARCHITECTURE.md for the module map and extension
-points, and NOTES.md for design decisions and the deferral register.
-
-## Layout
-
-```
-include/btos/   public headers (core, data, exec, portfolio, strategy, risk, opt, analytics)
-src/            implementations
-apps/btos_cli/  command line interface
-python/         pybind11 bindings, wrapper package, Streamlit app, tests, cross-validation
-examples/       out-of-tree example plugins built against the public C ABI
-scripts/        build, test, demo, and app-launch convenience scripts
-tests/          unit, invariant, integration, property, and regression tests
-bench/          Google Benchmark suite
-docs/           ARCHITECTURE.md lives at the repository root
-```
+Released under the [MIT License](LICENSE).

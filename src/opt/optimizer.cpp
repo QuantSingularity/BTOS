@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <exception>
 #include <random>
 #include <stdexcept>
 
@@ -20,15 +21,22 @@ std::vector<Evaluation> SerialBackend::evaluate(const std::vector<ParamMap>& can
 std::vector<Evaluation> ThreadPoolBackend::evaluate(const std::vector<ParamMap>& candidates,
                                                     const Objective& objective) {
     std::vector<Evaluation> out(candidates.size());
+    std::vector<std::exception_ptr> errors(candidates.size());
     {
         ThreadPool pool(threads_, std::max<std::size_t>(4, candidates.size()));
         for (std::size_t i = 0; i < candidates.size(); ++i) {
-            pool.submit([&out, &candidates, &objective, i] {
-                out[i] = Evaluation{candidates[i], objective(candidates[i])};
+            pool.submit([&out, &errors, &candidates, &objective, i] {
+                try {
+                    out[i] = Evaluation{candidates[i], objective(candidates[i])};
+                } catch (...) {
+                    errors[i] = std::current_exception();
+                }
             });
         }
         pool.wait_idle();
     }
+    for (const auto& error : errors)
+        if (error) std::rethrow_exception(error);
     return out;
 }
 

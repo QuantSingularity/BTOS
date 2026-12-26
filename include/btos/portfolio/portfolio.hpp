@@ -63,6 +63,12 @@ class Portfolio {
 
     [[nodiscard]] double unrealized_pnl(TimestampNs t) const;
 
+    // Absolute base-currency value of qty at price, including the contract multiplier.
+    [[nodiscard]] double notional(InstrumentId id, double qty, double price, TimestampNs t) const;
+
+    // notional() of the current position at its last mark.
+    [[nodiscard]] double marked_exposure(InstrumentId id, TimestampNs t) const;
+
     [[nodiscard]] double realized_pnl_base() const { return realized_base_; }
 
     [[nodiscard]] double commissions_base() const { return commissions_base_; }

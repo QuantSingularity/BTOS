@@ -5,6 +5,7 @@ add_executable(btos_tests
   test_exec_portfolio.cpp
   test_engine_opt.cpp
   test_plugin_so.cpp
+  test_regressions.cpp
 )
 target_link_libraries(btos_tests PRIVATE btos_lib GTest::gtest GTest::gtest_main
   btos_warnings btos_sanitizers)

@@ -23,6 +23,7 @@ namespace btos {
 
 struct RunResult {
     std::string run_id;
+    std::string dataset_hash;
     std::uint64_t event_log_hash{0};
     std::uint64_t fill_log_hash{0};
     std::string final_state;
@@ -60,7 +61,7 @@ class Engine {
 
     Engine& with_commission(std::unique_ptr<ICommissionModel> commission);
 
-    Engine& with_risk_limits(RiskLimits limits);
+    Engine& with_risk_limits(const RiskLimits& limits);
 
     Engine& with_portfolio(PortfolioConfig cfg);
 
@@ -70,6 +71,8 @@ class Engine {
 
     Engine& with_event_log(const std::string& path);
 
+    // An Engine is single use: its strategy and models carry state, so a second
+    // call throws std::logic_error. Build a new Engine for another run.
     RunResult run();
 
   private:

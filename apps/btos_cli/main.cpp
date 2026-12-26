@@ -1,5 +1,7 @@
+#include <cmath>
 #include <cstring>
 #include <filesystem>
+#include <initializer_list>
 #include <fstream>
 #include <iostream>
 #include <map>
@@ -79,8 +81,64 @@ unique_ptr<IStrategy> make_strategy(const string& name, const json& cfg) {
     throw runtime_error("unknown strategy: " + name);
 }
 
+void check_keys(const json& obj, const string& where, initializer_list<const char*> allowed) {
+    if (!obj.is_object()) throw runtime_error("config: " + where + " must be an object");
+    for (const auto& item : obj.items()) {
+        bool known = false;
+        for (const char* k : allowed) known = known || item.key() == k;
+        if (!known)
+            throw runtime_error("config: unknown key '" + item.key() + "' in " + where);
+    }
+}
+
+void validate_config(const json& cfg) {
+    check_keys(cfg, "top level",
+               {"seed", "data", "instruments", "corporate_actions", "strategy", "execution", "risk",
+                "portfolio", "analytics", "optimize"});
+    const json& data = cfg.at("data");
+    if (!data.is_array() || data.empty())
+        throw runtime_error("config: data must be a non-empty array");
+    for (const auto& feed : data) check_keys(feed, "data[]", {"symbol", "path", "period_sec"});
+    const json& strat = cfg.at("strategy");
+    check_keys(strat, "strategy", {"name", "symbol", "symbol_y", "symbol_x", "params"});
+    if (cfg.contains("execution")) {
+        const json& ex = cfg["execution"];
+        check_keys(ex, "execution",
+                   {"latency_ms", "slippage_bps", "impact_k", "commission_bps",
+                    "commission_per_share"});
+        if (ex.contains("slippage_bps") && ex.contains("impact_k"))
+            throw runtime_error("config: set only one of slippage_bps and impact_k");
+        if (ex.contains("commission_bps") && ex.contains("commission_per_share"))
+            throw runtime_error("config: set only one of commission_bps and commission_per_share");
+    }
+    if (cfg.contains("risk"))
+        check_keys(cfg["risk"], "risk",
+                   {"max_position_qty", "max_position_value", "max_concentration",
+                    "max_gross_leverage", "max_drawdown_kill"});
+    if (cfg.contains("portfolio"))
+        check_keys(cfg["portfolio"], "portfolio",
+                   {"initial_capital", "base_currency", "borrow_rate_annual",
+                    "financing_rate_annual"});
+    if (cfg.contains("analytics"))
+        check_keys(cfg["analytics"], "analytics", {"periods_per_year"});
+    if (cfg.contains("optimize")) {
+        const json& opt = cfg["optimize"];
+        check_keys(opt, "optimize", {"method", "metric", "budget", "space"});
+        for (const auto& p : opt.at("space"))
+            check_keys(p, "optimize.space[]", {"name", "lo", "hi", "step"});
+    }
+}
+
+MetricsOptions metrics_options(const json& cfg) {
+    MetricsOptions opts;
+    if (cfg.contains("analytics"))
+        opts.periods_per_year = cfg["analytics"].value("periods_per_year", 252.0);
+    return opts;
+}
+
 void build_engine_from_config(Engine& eng, const json& cfg, uint64_t seed_override,
                               bool has_override) {
+    validate_config(cfg);
     const json& data = cfg.at("data");
     InstrumentMaster master;
     if (cfg.contains("instruments")) {
@@ -161,13 +219,13 @@ string config_hash_of(const json& cfg) {
 }
 
 void record_run(const string& db_path, const string& run_id, const string& config_hash,
-                uint64_t seed, const string& metrics_json) {
+                const string& dataset_hash, uint64_t seed, const string& metrics_json) {
     if (db_path.empty()) return;
     auto db = open_experiment_store(db_path);
     ExperimentRecord rec;
     rec.run_id = run_id;
     rec.config_hash = config_hash;
-    rec.dataset_hash = run_id.substr(0, 16);
+    rec.dataset_hash = dataset_hash;
     rec.git_commit = current_git_commit(".");
     rec.seed = seed;
     rec.metrics_json = metrics_json;
@@ -243,10 +301,13 @@ int cmd_run(const map<string, string>& f) {
     const string log_path = flag_or(f, "event-log", "");
     if (!log_path.empty()) eng.with_event_log(log_path);
     RunResult res = eng.run();
-    MetricsOptions mopts;
-    if (cfg.contains("analytics"))
-        mopts.periods_per_year = cfg["analytics"].value("periods_per_year", 252.0);
-    Metrics m = compute_metrics(res.equity_curve, res.fills, res.exposure_curve, {}, mopts);
+    // Models configured here (costs, latency) are part of the run's identity.
+    Fnv1a64 id;
+    id.update(res.run_id);
+    id.update(config_hash_of(cfg));
+    res.run_id = to_hex(id.digest());
+    Metrics m = compute_metrics(res.equity_curve, res.fills, res.exposure_curve, {},
+                                metrics_options(cfg));
     const string metrics_json = metrics_to_json(m);
     cout << "run_id " << res.run_id << "\n"
          << "events " << res.events_dispatched << ", fills " << res.fills.size() << "\n"
@@ -264,8 +325,8 @@ int cmd_run(const map<string, string>& f) {
         ofstream mj(metrics_path);
         mj << metrics_json << "\n";
     }
-    record_run(flag_or(f, "db", ""), res.run_id, config_hash_of(cfg), cfg.value("seed", uint64_t{0}),
-               metrics_json);
+    record_run(flag_or(f, "db", ""), res.run_id, config_hash_of(cfg), res.dataset_hash,
+               cfg.value("seed", uint64_t{0}), metrics_json);
     return 0;
 }
 
@@ -275,26 +336,55 @@ int cmd_optimize(const map<string, string>& f) {
     ifstream in(cfg_path);
     if (!in) throw runtime_error("cannot open config: " + cfg_path);
     json cfg = json::parse(in);
+    validate_config(cfg);
     const json& opt = cfg.at("optimize");
     vector<ParamSpec> space;
     for (const auto& p : opt.at("space"))
         space.push_back(ParamSpec{p.at("name").get<string>(), p.at("lo").get<double>(),
                                   p.at("hi").get<double>(), p.value("step", 0.0)});
-    const auto budget = opt.value("budget", size_t{32});
+    auto budget = opt.value("budget", size_t{32});
     const auto seed = cfg.value("seed", uint64_t{0});
     const string method = opt.value("method", string("random"));
     const string metric = opt.value("metric", string("sharpe"));
+    if (method != "grid" && method != "random" && method != "bayes" && method != "cmaes")
+        throw runtime_error("config: unknown optimize.method '" + method + "'");
+    if (metric != "sharpe" && metric != "total_return" && metric != "cagr")
+        throw runtime_error("config: unknown optimize.metric '" + metric + "'");
+
+    if (method == "grid") {
+        double combos = 1;
+        for (const auto& p : space)
+            combos *= p.step > 0 ? floor((p.hi - p.lo) / p.step + 1e-9) + 1 : 0;
+        if (combos > 0) {
+            if (!opt.contains("budget")) budget = static_cast<size_t>(combos);
+            if (combos > static_cast<double>(budget))
+                cerr << "warning: grid has " << combos << " combinations but budget is " << budget
+                     << "; only the first " << budget << " are evaluated\n";
+        }
+    }
 
     vector<double> trial_sharpes;
     vector<double> best_returns;
     double best_obj = -1e300;
+    string dataset_hash, first_error;
+    size_t invalid = 0;
+    constexpr double kInvalid = -1e9;
+    const MetricsOptions mopts = metrics_options(cfg);
     Objective objective = [&](const ParamMap& params) {
         json run_cfg = cfg;
         for (const auto& [k, v] : params) run_cfg["strategy"]["params"][k] = v;
         Engine eng;
         build_engine_from_config(eng, run_cfg, seed, true);
-        RunResult res = eng.run();
-        Metrics m = compute_metrics(res.equity_curve, res.fills, res.exposure_curve, {}, {});
+        RunResult res;
+        try {
+            res = eng.run();
+        } catch (const invalid_argument& e) {
+            if (first_error.empty()) first_error = e.what();
+            ++invalid;
+            return kInvalid;
+        }
+        dataset_hash = res.dataset_hash;
+        Metrics m = compute_metrics(res.equity_curve, res.fills, res.exposure_curve, {}, mopts);
         const double obj = metric == "total_return" ? m.total_return
                            : metric == "cagr"       ? m.cagr
                                                     : m.sharpe;
@@ -319,6 +409,11 @@ int cmd_optimize(const map<string, string>& f) {
     SerialBackend backend;
     auto evals = optimizer->optimize(space, objective, budget, seed, backend);
     const Evaluation& best = evals.back();
+    if (invalid == evals.size())
+        throw runtime_error("optimize: every candidate was rejected: " + first_error);
+    if (invalid > 0)
+        cerr << "warning: " << invalid << " candidate(s) had invalid parameters and were skipped ("
+             << first_error << ")\n";
     cout << "method " << optimizer->name() << ", evaluated " << evals.size() << " candidates\n";
     cout << "best " << metric << " " << best.objective << " with params ";
     for (const auto& [k, v] : best.params) cout << k << "=" << v << " ";
@@ -335,14 +430,15 @@ int cmd_optimize(const map<string, string>& f) {
         const double dsr = deflated_sharpe_ratio(
             sr_period, best_returns.size(), sample_skewness(best_returns),
             sample_kurtosis(best_returns), trial_sharpes.size(),
-            vsr / max(1.0, 252.0));
-        cout << "deflated Sharpe ratio (prob true SR > 0 after " << trial_sharpes.size()
+            vsr / max(1.0, mopts.periods_per_year));
+        cout << "deflated Sharpe ratio (prob true SR beats the best expected by chance over " << trial_sharpes.size()
              << " trials): " << dsr << "\n";
     }
 
     json best_json;
     for (const auto& [k, v] : best.params) best_json[k] = v;
-    record_run(flag_or(f, "db", ""), "opt_" + config_hash_of(cfg), config_hash_of(cfg), seed,
+    record_run(flag_or(f, "db", ""), "opt_" + config_hash_of(cfg) + "_" + dataset_hash,
+               config_hash_of(cfg), dataset_hash, seed,
                json{{"method", optimizer->name()},
                     {"metric", metric},
                     {"best_objective", best.objective},

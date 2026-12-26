@@ -2,6 +2,7 @@
 #include <pybind11/stl.h>
 
 #include <cstdint>
+#include <initializer_list>
 #include <map>
 #include <memory>
 #include <random>
@@ -78,16 +79,25 @@ InstrumentMaster single_instrument(const string& symbol, const string& currency)
     return m;
 }
 
+void check_keys(const py::dict& dict, const string& where, initializer_list<const char*> allowed) {
+    for (const auto& item : dict) {
+        const string key = item.first.cast<string>();
+        bool known = false;
+        for (const char* k : allowed) known = known || key == k;
+        if (!known) throw invalid_argument("unknown key '" + key + "' in " + where);
+    }
+}
+
 unique_ptr<IStrategy> make_strategy(const string& name, const vector<string>& symbols) {
     if (name == "ma_crossover") {
         if (symbols.empty()) throw runtime_error("ma_crossover needs one symbol");
         return make_unique<MaCrossoverStrategy>(symbols[0]);
     }
-    if (name == "pairs") {
+    if (name == "pairs" || name == "pairs_stat_arb") {
         if (symbols.size() < 2) throw runtime_error("pairs needs two symbols");
         return make_unique<PairsStrategy>(symbols[0], symbols[1]);
     }
-    if (name == "market_maker") {
+    if (name == "market_maker" || name == "naive_market_maker") {
         if (symbols.empty()) throw runtime_error("market_maker needs one symbol");
         return make_unique<NaiveMarketMaker>(symbols[0]);
     }
@@ -96,6 +106,7 @@ unique_ptr<IStrategy> make_strategy(const string& name, const vector<string>& sy
 
 unique_ptr<ICommissionModel> make_commission(const py::dict& spec) {
     if (spec.empty()) return nullptr;
+    check_keys(spec, "commission", {"model", "rate", "min", "bps"});
     const string model = spec.contains("model") ? spec["model"].cast<string>() : "";
     if (model == "per_share")
         return make_unique<PerShareCommission>(spec["rate"].cast<double>(),
@@ -108,6 +119,7 @@ unique_ptr<ICommissionModel> make_commission(const py::dict& spec) {
 
 unique_ptr<ISlippageModel> make_slippage(const py::dict& spec) {
     if (spec.empty()) return nullptr;
+    check_keys(spec, "slippage", {"model", "bps", "k"});
     const string model = spec.contains("model") ? spec["model"].cast<string>() : "";
     if (model == "fixed_bps") return make_unique<FixedBpsSlippage>(spec["bps"].cast<double>());
     if (model == "sqrt_impact") return make_unique<SquareRootImpact>(spec["k"].cast<double>());
@@ -146,6 +158,7 @@ py::dict bars_to_arrays(shared_ptr<IBarReader> reader) {
 py::dict run_result_to_dict(const RunResult& r) {
     py::dict out;
     out["run_id"] = r.run_id;
+    out["dataset_hash"] = r.dataset_hash;
     out["event_log_hash"] = r.event_log_hash;
     out["fill_log_hash"] = r.fill_log_hash;
     out["events_dispatched"] = r.events_dispatched;
@@ -238,6 +251,9 @@ py::dict compute_metrics_py(const py::dict& result, double periods_per_year,
 }
 
 py::dict run_backtest(const py::dict& config) {
+    check_keys(config, "config",
+               {"strategy", "symbols", "symbol", "currency", "bars", "params", "commission",
+                "slippage", "latency_ms", "initial_capital", "risk", "seed"});
     Engine eng;
 
     const string strat_name = config["strategy"].cast<string>();
@@ -290,7 +306,14 @@ py::dict run_backtest(const py::dict& config) {
     }
     if (config.contains("risk")) {
         const auto rd = config["risk"].cast<py::dict>();
+        check_keys(rd, "risk",
+                   {"max_gross_leverage", "max_position_qty", "max_position_value",
+                    "max_concentration", "max_drawdown_kill"});
         RiskLimits limits;
+        if (rd.contains("max_position_value"))
+            limits.max_position_value = rd["max_position_value"].cast<double>();
+        if (rd.contains("max_concentration"))
+            limits.max_concentration = rd["max_concentration"].cast<double>();
         if (rd.contains("max_gross_leverage"))
             limits.max_gross_leverage = rd["max_gross_leverage"].cast<double>();
         if (rd.contains("max_position_qty"))

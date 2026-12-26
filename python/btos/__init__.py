@@ -69,6 +69,7 @@ class BacktestResult:
     def __init__(self, raw: dict):
         self._raw = raw
         self.run_id: str = raw["run_id"]
+        self.dataset_hash: str = raw["dataset_hash"]
         self.event_log_hash: int = raw["event_log_hash"]
         self.fill_log_hash: int = raw["fill_log_hash"]
         self.events_dispatched: int = raw["events_dispatched"]
