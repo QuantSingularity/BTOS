@@ -85,7 +85,9 @@ def build_config(reader):
     return cfg
 
 
-if run_clicked:
+if run_clicked and strategy == "ma_crossover" and fast >= slow:
+    st.error("Fast window must be smaller than slow window.")
+elif run_clicked:
     reader = build_bars()
     result = btos.run_backtest(build_config(reader))
     metrics = result.metrics(periods_per_year=252)

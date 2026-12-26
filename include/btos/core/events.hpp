@@ -17,7 +17,8 @@ enum class EventPriority : std::uint8_t {
     MarketData = 2,
     OrderAck = 3,
     Fill = 4,
-    Timer = 5,
+    Decision = 5,
+    Timer = 6,
 };
 
 struct BarEvent {
@@ -81,9 +82,13 @@ struct CorporateActionEvent {
     double amount{0.0};
 };
 
+struct BarCloseEvent {
+    BarEvent bar;
+};
+
 using EventPayload = std::variant<BarEvent, TickEvent, QuoteEvent, OrderArrivalEvent,
                                   OrderAckEvent, CancelAckEvent, FillEvent, TimerEvent,
-                                  SessionEvent, CorporateActionEvent>;
+                                  SessionEvent, CorporateActionEvent, BarCloseEvent>;
 
 struct Event {
     TimestampNs ts;
@@ -108,6 +113,7 @@ constexpr EventPriority default_priority(const EventPayload& p) {
         case 6: return EventPriority::Fill;
         case 7: return EventPriority::Timer;
         case 8: return EventPriority::Session;
+        case 10: return EventPriority::Decision;
         default: return EventPriority::CorporateAction;
     }
 }

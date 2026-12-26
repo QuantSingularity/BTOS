@@ -125,6 +125,11 @@ bool Calendar::is_open(TimestampNs t) const {
     return r >= s.open_ns && r < s.close_ns;
 }
 
+bool Calendar::is_trading_day(TimestampNs t) const {
+    const std::int64_t day = utc_day_index(t);
+    return !is_holiday(day) && session_for_day(day).open_day;
+}
+
 TimestampNs Calendar::next_open(TimestampNs t) const {
     const std::int64_t day_ns = 86'400'000'000'000LL;
     std::int64_t day = utc_day_index(t);

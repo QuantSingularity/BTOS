@@ -88,9 +88,9 @@ def main():
     print(f"Independent ledger     final equity: {ref_final:,.4f}")
     rel_ref = abs(btos_final - ref_final) / abs(ref_final)
     print(f"  relative difference vs independent ledger: {rel_ref:.2e}")
-    assert (
-        rel_ref < 1e-6
-    ), "BTOS disagrees with an exact reimplementation of its own semantics"
+    assert rel_ref < 1e-6, (
+        "BTOS disagrees with an exact reimplementation of its own semantics"
+    )
 
     vbt_final = vectorbt_run(bars)
     if vbt_final is not None:

@@ -35,6 +35,7 @@ struct Order {
 
     OrderState state{OrderState::PendingNew};
     double filled{0};
+    bool triggered{false};
 
     [[nodiscard]] double remaining() const { return quantity - filled; }
 };

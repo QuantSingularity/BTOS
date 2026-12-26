@@ -126,6 +126,17 @@ double Portfolio::gross_exposure(TimestampNs t) const {
     return g;
 }
 
+double Portfolio::notional(InstrumentId id, double qty, double price, TimestampNs t) const {
+    const Instrument& inst = instruments_->get(id);
+    return std::fabs(qty * price * inst.multiplier) * fx_->to_base(inst.currency, t);
+}
+
+double Portfolio::marked_exposure(InstrumentId id, TimestampNs t) const {
+    const auto mit = marks_.find(id.value);
+    if (mit == marks_.end()) return 0.0;
+    return notional(id, position(id).quantity, mit->second, t);
+}
+
 double Portfolio::unrealized_pnl(TimestampNs t) const {
     double u = 0;
     for (const auto& [iid, pos] : positions_) {

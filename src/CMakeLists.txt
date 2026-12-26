@@ -1,4 +1,10 @@
 find_package(SQLite3 REQUIRED)
+# CMake 4.3 renamed the imported target.
+if(TARGET SQLite3::SQLite3)
+  set(BTOS_SQLITE_TARGET SQLite3::SQLite3)
+else()
+  set(BTOS_SQLITE_TARGET SQLite::SQLite3)
+endif()
 
 add_library(btos_lib STATIC
   core/time.cpp
@@ -21,6 +27,7 @@ add_library(btos_lib STATIC
   engine.cpp
 )
 add_library(btos::lib ALIAS btos_lib)
+set_target_properties(btos_lib PROPERTIES EXPORT_NAME lib)
 
 target_include_directories(btos_lib PUBLIC
   $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
@@ -28,7 +35,7 @@ target_include_directories(btos_lib PUBLIC
 target_link_libraries(btos_lib
   PUBLIC Threads::Threads
   PRIVATE $<BUILD_INTERFACE:nlohmann_json::nlohmann_json>
-          $<BUILD_INTERFACE:SQLite::SQLite3>
+          ${BTOS_SQLITE_TARGET}
           ${CMAKE_DL_LIBS}
           $<BUILD_INTERFACE:btos_warnings>
           $<BUILD_INTERFACE:btos_sanitizers>)

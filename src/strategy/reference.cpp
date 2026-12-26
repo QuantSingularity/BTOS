@@ -3,19 +3,39 @@
 #include <cmath>
 #include <numeric>
 #include <sstream>
+#include <stdexcept>
 
 using namespace std;
 
 namespace btos {
 
+namespace {
+
+[[noreturn]] void unknown_param(const char* strategy, const std::string& name) {
+    throw std::invalid_argument(std::string(strategy) + ": unknown parameter '" + name + "'");
+}
+
+std::size_t window_param(const std::string& name, double value) {
+    if (!(value >= 1.0 && value <= 1e9))
+        throw std::invalid_argument("strategy: parameter '" + name + "' must be at least 1");
+    return static_cast<std::size_t>(value);
+}
+
+}
+
 MaCrossoverStrategy::MaCrossoverStrategy(std::string symbol) : symbol_(std::move(symbol)) {}
 
-void MaCrossoverStrategy::on_start(StrategyContext& ctx) { inst_ = ctx.instrument(symbol_); }
+void MaCrossoverStrategy::on_start(StrategyContext& ctx) {
+    if (fast_ >= slow_)
+        throw std::invalid_argument("ma_crossover: fast must be smaller than slow");
+    inst_ = ctx.instrument(symbol_);
+}
 
 void MaCrossoverStrategy::set_param(const std::string& name, double value) {
-    if (name == "fast") fast_ = static_cast<std::size_t>(value);
-    else if (name == "slow") slow_ = static_cast<std::size_t>(value);
+    if (name == "fast") fast_ = window_param(name, value);
+    else if (name == "slow") slow_ = window_param(name, value);
     else if (name == "quantity") quantity_ = value;
+    else unknown_param("ma_crossover", name);
 }
 
 std::string MaCrossoverStrategy::save_state() const {
@@ -53,11 +73,14 @@ void MaCrossoverStrategy::on_bar(StrategyContext& ctx, const BarEvent& bar) {
     const double fast_ma = mean_last(fast_);
     const double slow_ma = mean_last(slow_);
     if (fast_ma > slow_ma && position_state_ <= 0) {
-        const double qty = quantity_ + (position_state_ < 0 ? quantity_ : 0);
-        ctx.submit_order(inst_, Side::Buy, OrderType::Market, qty);
+        entry_order_ = ctx.submit_order(inst_, Side::Buy, OrderType::Market, quantity_);
         position_state_ = 1;
     } else if (fast_ma < slow_ma && position_state_ > 0) {
-        ctx.submit_order(inst_, Side::Sell, OrderType::Market, quantity_);
+        // Close what is actually held, which may differ from quantity_ after a
+        // split, a partial fill or a rejected entry.
+        if (ctx.pending_quantity(inst_) > 1e-9) ctx.cancel_order(entry_order_);
+        const double held = ctx.portfolio().position(inst_).quantity;
+        if (held > 1e-9) ctx.submit_order(inst_, Side::Sell, OrderType::Market, held);
         position_state_ = 0;
     }
 }
@@ -66,15 +89,17 @@ PairsStrategy::PairsStrategy(std::string symbol_y, std::string symbol_x)
     : sym_y_(std::move(symbol_y)), sym_x_(std::move(symbol_x)) {}
 
 void PairsStrategy::on_start(StrategyContext& ctx) {
+    if (window_ < 2) throw std::invalid_argument("pairs_stat_arb: window must be at least 2");
     inst_y_ = ctx.instrument(sym_y_);
     inst_x_ = ctx.instrument(sym_x_);
 }
 
 void PairsStrategy::set_param(const std::string& name, double value) {
-    if (name == "window") window_ = static_cast<std::size_t>(value);
+    if (name == "window") window_ = window_param(name, value);
     else if (name == "entry_z") entry_z_ = value;
     else if (name == "exit_z") exit_z_ = value;
     else if (name == "quantity") quantity_ = value;
+    else unknown_param("pairs_stat_arb", name);
 }
 
 std::string PairsStrategy::save_state() const {
@@ -170,6 +195,7 @@ void NaiveMarketMaker::set_param(const std::string& name, double value) {
     if (name == "spread_bps") spread_bps_ = value;
     else if (name == "quote_size") quote_size_ = value;
     else if (name == "max_inventory") max_inventory_ = value;
+    else unknown_param("naive_market_maker", name);
 }
 
 void NaiveMarketMaker::on_bar(StrategyContext& ctx, const BarEvent& bar) {
@@ -196,7 +222,7 @@ void VectorizedSignalStrategy::on_bar(StrategyContext& ctx, const BarEvent& bar)
     closes_.push_back(bar.close);
     const double target = signal_(closes_);
     const double current = ctx.portfolio().position(inst_).quantity;
-    const double delta = target - current;
+    const double delta = target - current - ctx.pending_quantity(inst_);
     if (std::fabs(delta) < 1e-9) return;
     ctx.submit_order(inst_, delta > 0 ? Side::Buy : Side::Sell, OrderType::Market,
                      std::fabs(delta));

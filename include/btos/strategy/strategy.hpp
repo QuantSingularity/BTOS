@@ -24,6 +24,12 @@ class StrategyContext {
 
     virtual void cancel_order(OrderId id) = 0;
 
+    // Signed quantity (buys positive) sent but not yet reflected in the portfolio.
+    [[nodiscard]] virtual double pending_quantity(InstrumentId id) const {
+        (void)id;
+        return 0.0;
+    }
+
     virtual void schedule_timer(TimestampNs when, std::uint64_t token) = 0;
 
     [[nodiscard]] virtual const PointInTimeBars& bars(InstrumentId id) const = 0;

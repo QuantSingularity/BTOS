@@ -1,6 +1,6 @@
 {
   "seed": 42,
-  "data": [{ "symbol": "SYN", "path": "data/syn.btosd", "period_sec": 86400 }],
+  "data": [{ "symbol": "SYN", "path": "syn.btosd", "period_sec": 86400 }],
   "strategy": {
     "name": "ma_crossover",
     "symbol": "SYN",

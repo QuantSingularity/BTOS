@@ -78,12 +78,23 @@ std::string format_issues(const std::vector<ValidationIssue>& issues) {
     return os.str();
 }
 
+namespace {
+
+double bar_year_fraction(DurationNs period, double year_ns) {
+    const double p = static_cast<double>(period.ns);
+    if (year_ns > 0) return p / year_ns;
+    constexpr double kDay = 86'400e9;
+    return p >= kDay ? p / kDay / 252.0 : p / (252.0 * 6.5 * 3600.0 * 1e9);
+}
+
+}
+
 std::vector<Bar> generate_gbm_bars(std::mt19937_64& rng, const GbmParams& p, TimestampNs start,
                                    DurationNs period, std::size_t n) {
     std::normal_distribution<double> z(0.0, 1.0);
     std::lognormal_distribution<double> volgen(std::log(p.base_volume), 0.5);
     std::uniform_real_distribution<double> u(0.0, 1.0);
-    const double dt = static_cast<double>(period.ns) / p.year_ns;
+    const double dt = bar_year_fraction(period, p.year_ns);
     const double drift = (p.mu - 0.5 * p.sigma * p.sigma) * dt;
     const double diff = p.sigma * std::sqrt(dt);
     std::vector<Bar> bars(n);
@@ -109,7 +120,7 @@ std::vector<Bar> generate_heston_bars(std::mt19937_64& rng, const HestonParams& 
     std::normal_distribution<double> z(0.0, 1.0);
     std::lognormal_distribution<double> volgen(std::log(p.base_volume), 0.5);
     std::uniform_real_distribution<double> u(0.0, 1.0);
-    const double dt = static_cast<double>(period.ns) / p.year_ns;
+    const double dt = bar_year_fraction(period, p.year_ns);
     const double sq_dt = std::sqrt(dt);
     const double rho_c = std::sqrt(1.0 - p.rho * p.rho);
     std::vector<Bar> bars(n);

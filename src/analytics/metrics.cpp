@@ -186,15 +186,15 @@ Metrics compute_metrics(const std::vector<std::pair<TimestampNs, double>>& equit
         }
     }
 
-    std::map<std::string, double> month_start, month_end;
+    std::map<std::string, double> month_end;
     for (const auto& [ts, eq] : equity) {
         const std::string key = format_iso8601_utc(ts).substr(0, 7);
-        if (month_start.find(key) == month_start.end()) month_start[key] = eq;
         month_end[key] = eq;
     }
-    for (const auto& [key, start] : month_start) {
-        const double end = month_end[key];
-        m.returns_by_month.emplace_back(key, start != 0 ? end / start - 1.0 : 0.0);
+    double base = equity.front().second;
+    for (const auto& [key, end] : month_end) {
+        m.returns_by_month.emplace_back(key, base != 0 ? end / base - 1.0 : 0.0);
+        base = end;
     }
     return m;
 }

@@ -9,21 +9,26 @@ using namespace std;
 namespace btos {
 
 RiskDecision StandardPreTradeCheck::evaluate(const Order& order, double ref_price,
-                                             const Portfolio& pf, TimestampNs now) const {
+                                             const Portfolio& pf, TimestampNs now,
+                                             const OpenExposure& open) const {
+    const double cur = pf.position(order.instrument).quantity;
+    const double same_side = order.side == Side::Buy ? open.buy_qty : open.sell_qty;
+    const double new_qty = cur + sign(order.side) * (same_side + order.quantity);
+    // Orders that only shrink a position are always allowed, including after the kill switch.
+    if (cur * new_qty >= 0 && std::fabs(new_qty) <= std::fabs(cur) + 1e-9) return {true, ""};
     if (killed_) return {false, "kill switch active"};
-    const auto& pos = pf.position(order.instrument);
-    const double new_qty = pos.quantity + order.quantity * sign(order.side);
     if (limits_.max_position_qty > 0 && std::fabs(new_qty) > limits_.max_position_qty)
         return {false, "max position quantity exceeded"};
-    const double new_value = std::fabs(new_qty) * ref_price;
+    const double new_value = pf.notional(order.instrument, new_qty, ref_price, now);
     if (limits_.max_position_value > 0 && new_value > limits_.max_position_value)
         return {false, "max position value exceeded"};
     const double eq = pf.equity(now);
     if (limits_.max_concentration > 0 && eq > 0 && new_value / eq > limits_.max_concentration)
         return {false, "max concentration exceeded"};
     if (limits_.max_gross_leverage > 0) {
-        const double delta = order.quantity * ref_price;
-        if (eq <= 0 || (pf.gross_exposure(now) + delta) / eq > limits_.max_gross_leverage)
+        const double others = pf.gross_exposure(now) - pf.marked_exposure(order.instrument, now);
+        const double gross = others + new_value + open.other_gross;
+        if (eq <= 0 || gross / eq > limits_.max_gross_leverage)
             return {false, "max gross leverage exceeded"};
     }
     return {true, ""};

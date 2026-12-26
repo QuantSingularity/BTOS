@@ -18,12 +18,20 @@ struct RiskDecision {
     std::string reason;
 };
 
+// Exposure from orders that have been sent but not yet reflected in the portfolio.
+struct OpenExposure {
+    double buy_qty{0};
+    double sell_qty{0};
+    double other_gross{0};
+};
+
 class IPreTradeCheck {
   public:
     virtual ~IPreTradeCheck() = default;
 
     [[nodiscard]] virtual RiskDecision evaluate(const Order& order, double ref_price,
-                                                const Portfolio& pf, TimestampNs now) const = 0;
+                                                const Portfolio& pf, TimestampNs now,
+                                                const OpenExposure& open = {}) const = 0;
 
     [[nodiscard]] virtual std::string name() const = 0;
 };
@@ -38,10 +46,11 @@ struct RiskLimits {
 
 class StandardPreTradeCheck final : public IPreTradeCheck {
   public:
-    explicit StandardPreTradeCheck(RiskLimits limits) : limits_(limits) {}
+    explicit StandardPreTradeCheck(const RiskLimits& limits) : limits_(limits) {}
 
     [[nodiscard]] RiskDecision evaluate(const Order& order, double ref_price, const Portfolio& pf,
-                                        TimestampNs now) const override;
+                                        TimestampNs now,
+                                        const OpenExposure& open = {}) const override;
     [[nodiscard]] std::string name() const override { return "standard_pretrade"; }
 
     void observe_equity(double equity) {

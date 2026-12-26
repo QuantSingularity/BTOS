@@ -13,7 +13,9 @@ struct GbmParams {
     double s0{100.0};
     double mu{0.05};
     double sigma{0.2};
-    double year_ns{252.0 * 6.5 * 3600.0 * 1e9};
+    // Length of a year of bar time. 0 means derive it from the bar period:
+    // 252 bars a year for daily bars, 252 sessions of 6.5 hours for intraday bars.
+    double year_ns{0.0};
     double base_volume{1e5};
 };
 
@@ -28,7 +30,9 @@ struct HestonParams {
     double theta{0.04};
     double xi{0.5};
     double rho{-0.7};
-    double year_ns{252.0 * 6.5 * 3600.0 * 1e9};
+    // Length of a year of bar time. 0 means derive it from the bar period:
+    // 252 bars a year for daily bars, 252 sessions of 6.5 hours for intraday bars.
+    double year_ns{0.0};
     double base_volume{1e5};
 };
 
