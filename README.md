@@ -21,6 +21,7 @@
 - [Strategies](#strategies)
 - [Simulation model](#simulation-model)
 - [Python](#python-bindings)
+- [Library use](#library-use)
 - [Testing and CI/CD](#testing-and-cicd)
 - [Layout](#project-layout)
 
@@ -40,54 +41,54 @@
 
 ## Architecture
 
+Every interface drives the same C++ engine.
+
 ```mermaid
-flowchart TB
-    subgraph UI["Interfaces"]
-        CLI["btos CLI"]
-        PY["Python bindings"]
-        APP["Streamlit app"]
-    end
+flowchart LR
+    APP["Streamlit app"] --> PY["Python bindings"]
+    CLI["btos CLI"]
+    OPT["Optimizers<br/>grid · random<br/>Bayes · CMA-ES"]
+    ENGINE(["btos::Engine"])
+    STORE[("Experiment store<br/>SQLite or JSONL")]
+    METRICS["Metrics and<br/>HTML report"]
+    LOG[("Event log")]
 
-    subgraph RESEARCH["Research"]
-        OPT["Optimizers<br/>grid, random, Bayes, CMA-ES"]
-        STORE[("Experiment store<br/>SQLite or JSONL")]
-    end
-
-    ENGINE["btos::Engine facade"]
-
-    subgraph SIM["Simulation core"]
-        DATA["Data layer<br/>bars, calendar, corporate actions"]
-        KERNEL["Event kernel<br/>time, priority, sequence"]
-        STRAT["Strategy"]
-        RISK["Pre-trade risk"]
-        EXCH["Exchange simulator<br/>latency and slippage"]
-        PORT["Portfolio<br/>cash, lots, financing"]
-    end
-
-    subgraph OUT["Outputs"]
-        LOG[("Event log")]
-        METRICS["Metrics and HTML report"]
-    end
-
-    APP --> PY
     PY --> ENGINE
-    CLI --> ENGINE
-    CLI --> OPT
-    OPT -->|"one engine per candidate"| ENGINE
+    CLI -->|run| ENGINE
+    CLI -->|optimize| OPT
+    OPT -->|one per candidate| ENGINE
     CLI --> STORE
+    ENGINE --> METRICS
+    ENGINE --> LOG
 
-    ENGINE --> DATA
-    DATA -->|"bars and actions"| KERNEL
-    KERNEL -->|"market data"| EXCH
-    KERNEL -->|"decision events"| STRAT
-    STRAT -->|"orders"| RISK
-    RISK -->|"accepted"| EXCH
-    EXCH -->|"fills"| KERNEL
-    KERNEL -->|"fills and actions"| PORT
-    PORT -.->|"positions"| STRAT
-    PORT -.->|"exposure"| RISK
-    KERNEL --> LOG
-    PORT -->|"equity curve"| METRICS
+    classDef core fill:#1f6feb,stroke:#58a6ff,color:#fff
+    class ENGINE core
+```
+
+### Simulation loop
+
+Inside the engine, the event kernel orders everything that happens.
+
+```mermaid
+flowchart LR
+    DATA["Data layer<br/>bars · calendar<br/>corporate actions"]
+    KERNEL(["Event kernel<br/>time · priority · sequence"])
+    STRAT["Strategy"]
+    RISK["Pre-trade risk"]
+    EXCH["Exchange simulator<br/>latency · slippage"]
+    PORT["Portfolio<br/>cash · lots · financing"]
+
+    DATA -->|bars and actions| KERNEL
+    KERNEL -->|decisions| STRAT
+    STRAT -->|orders| RISK
+    RISK -->|accepted| EXCH
+    KERNEL <-->|market data / fills| EXCH
+    KERNEL -->|fills and actions| PORT
+    PORT -.->|positions| STRAT
+    PORT -.->|exposure| RISK
+
+    classDef core fill:#1f6feb,stroke:#58a6ff,color:#fff
+    class KERNEL core
 ```
 
 ### Event order
@@ -180,6 +181,7 @@ cat > opt.json << 'EOF'
 }
 EOF
 $B optimize --config opt.json --db experiments.jsonl
+cd ../..  # back to the repository root
 ```
 
 | Method   | Search style                                       |
@@ -284,7 +286,7 @@ print(result.final_equity, result.metrics()["sharpe"])
 | `result.to_frame()`                      | Equity as a pandas DataFrame |
 | `result.run_id`, `result.event_log_hash` | Reproducibility identifiers  |
 
-`scripts/run_app.sh` opens the Streamlit app. See [python/README.md](python/README.md)
+From the repository root, `scripts/run_app.sh` opens the Streamlit app. See [python/README.md](python/README.md)
 for the full API.
 
 ## Library use
